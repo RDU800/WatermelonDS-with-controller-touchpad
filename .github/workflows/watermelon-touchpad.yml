@@ -17,7 +17,8 @@ jobs:
         with:
           java-version: '21'
           distribution: zulu
-      - uses: android-actions/setup-android@v3
+      - name: Accept SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - name: Add Rust targets
         run: rustup toolchain install stable --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - name: Build
@@ -42,3 +43,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "WatermelonDS touchpad build ${{ github.run_number }}" \
             --notes "Controller touchpad as DS touchscreen."
+          
