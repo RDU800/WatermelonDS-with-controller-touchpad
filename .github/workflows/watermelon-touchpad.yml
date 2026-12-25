@@ -1,0 +1,44 @@
+name: Touchpad APK
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Apply touchpad patch
+        run: git apply watermelonds-controller-touchpad.patch
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: zulu
+      - uses: android-actions/setup-android@v3
+      - name: Add Rust targets
+        run: rustup toolchain install stable --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Build
+        run: |
+          KEY="$RUNNER_TEMP/touchpad.jks"
+          keytool -genkeypair -keystore "$KEY" -storepass touchpad -keypass touchpad \
+            -alias touchpad -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Touchpad"
+          {
+            echo "MELONDS_KEYSTORE=$KEY"
+            echo "MELONDS_KEYSTORE_PASSWORD=touchpad"
+            echo "MELONDS_KEY_ALIAS=touchpad"
+            echo "MELONDS_KEY_PASSWORD=touchpad"
+          } >> local.properties
+          chmod +x ./gradlew
+          ./gradlew :app:regenerateVulkanSpirv :app:assembleGitHubProdRelease
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "touchpad-${{ github.run_number }}" \
+            app/build/outputs/apk/gitHubProd/release/*.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "WatermelonDS touchpad build ${{ github.run_number }}" \
+            --notes "Controller touchpad as DS touchscreen."
