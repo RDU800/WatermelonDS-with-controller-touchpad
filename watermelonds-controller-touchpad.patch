@@ -1,0 +1,230 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 81daeb9..ed9d377 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -74,6 +74,7 @@ android {
+     buildTypes {
+         getByName("release") {
+             isMinifyEnabled = true
++            applicationIdSuffix = ".touchpad"
+             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+             externalNativeBuild {
+                 cmake {
+diff --git a/app/src/main/java/me/magnum/melonds/ui/emulator/EmulatorActivity.kt b/app/src/main/java/me/magnum/melonds/ui/emulator/EmulatorActivity.kt
+index 1533d64..a3123d1 100644
+--- a/app/src/main/java/me/magnum/melonds/ui/emulator/EmulatorActivity.kt
++++ b/app/src/main/java/me/magnum/melonds/ui/emulator/EmulatorActivity.kt
+@@ -132,6 +132,7 @@ import me.magnum.melonds.ui.emulator.input.INativeInputListener
+ import me.magnum.melonds.ui.emulator.input.InputProcessor
+ import me.magnum.melonds.ui.emulator.input.Slot2AnalogInput
+ import me.magnum.melonds.ui.emulator.input.MelonTouchHandler
++import me.magnum.melonds.ui.emulator.input.PadTouch
+ import me.magnum.melonds.ui.emulator.model.EmulatorOverlay
+ import me.magnum.melonds.ui.emulator.model.EmulatorState
+ import me.magnum.melonds.ui.emulator.model.EmulatorUiEvent
+@@ -730,6 +731,12 @@ open class EmulatorActivity : AppCompatActivity() {
+             }
+         }
+         binding.viewLayoutControls.addOnLayoutChangeListener(layoutChangeListener)
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            addContentView(
++                PadTouch(this, binding.viewLayoutControls, melonTouchHandler),
++                ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
++            )
++        }
+ 
+         updateOrientation(resources.configuration)
+         disableScreenTimeOut()
+diff --git a/app/src/main/java/me/magnum/melonds/ui/emulator/input/PadTouch.kt b/app/src/main/java/me/magnum/melonds/ui/emulator/input/PadTouch.kt
+new file mode 100644
+index 0000000..1b07549
+--- /dev/null
++++ b/app/src/main/java/me/magnum/melonds/ui/emulator/input/PadTouch.kt
+@@ -0,0 +1,158 @@
++package me.magnum.melonds.ui.emulator.input
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.os.Build
++import android.view.InputDevice
++import android.view.MotionEvent
++import android.view.View
++import android.view.ViewTreeObserver
++import androidx.annotation.RequiresApi
++import androidx.preference.PreferenceManager
++import me.magnum.melonds.MelonEmulator
++import me.magnum.melonds.domain.model.Input
++import me.magnum.melonds.domain.model.Point
++import me.magnum.melonds.domain.model.layout.LayoutComponent
++import me.magnum.melonds.ui.emulator.RuntimeLayoutView
++
++/**
++ * Uses a controller touchpad as the DS touchscreen. This transparent view holds the pointer
++ * capture and draws the pointer. It does not consume on-screen touches.
++ */
++@RequiresApi(Build.VERSION_CODES.O)
++class PadTouch(
++    context: Context,
++    private val screens: RuntimeLayoutView,
++    private val inputListener: IInputListener,
++) : View(context) {
++    private val preferences = PreferenceManager.getDefaultSharedPreferences(context)
++    private val radius = 6 * resources.displayMetrics.density
++    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val point = Point()
++    private var padX = 0.5f
++    private var padY = 0.5f
++    private var cursorX = 0f
++    private var cursorY = 0f
++    private var cursorShown = false
++    private var pressing = false
++
++    private val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
++        if (newFocus == null) capture()
++    }
++
++    init {
++        isFocusable = true
++        isFocusableInTouchMode = true
++        defaultFocusHighlightEnabled = false
++    }
++
++    override fun onAttachedToWindow() {
++        super.onAttachedToWindow()
++        viewTreeObserver.addOnGlobalFocusChangeListener(focusListener)
++        capture()
++    }
++
++    override fun onDetachedFromWindow() {
++        viewTreeObserver.removeOnGlobalFocusChangeListener(focusListener)
++        lift()
++        super.onDetachedFromWindow()
++    }
++
++    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
++        super.onWindowFocusChanged(hasWindowFocus)
++        if (hasWindowFocus) capture() else lift()
++    }
++
++    private fun capture() {
++        post {
++            if (hasWindowFocus() && requestFocus()) requestPointerCapture()
++        }
++    }
++
++    private fun lift() {
++        if (!pressing) return
++        pressing = false
++        inputListener.onKeyReleased(Input.TOUCHSCREEN)
++        MelonEmulator.onScreenRelease()
++    }
++
++    override fun onCapturedPointerEvent(event: MotionEvent): Boolean {
++        val isPad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
++        val lifted = event.actionMasked == MotionEvent.ACTION_UP ||
++            event.actionMasked == MotionEvent.ACTION_CANCEL
++
++        if (isPad) {
++            val device = event.device ?: return false
++            val rangeX = device.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_TOUCHPAD)
++                ?: return false
++            val rangeY = device.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_TOUCHPAD)
++                ?: return false
++            if (rangeX.range <= 0f || rangeY.range <= 0f) return false
++            padX = ((event.x - rangeX.min) / rangeX.range).coerceIn(0f, 1f)
++            padY = ((event.y - rangeY.min) / rangeY.range).coerceIn(0f, 1f)
++        } else if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
++            padX = (padX + event.x / MOUSE_WIDTH).coerceIn(0f, 1f)
++            padY = (padY + event.y / MOUSE_HEIGHT).coerceIn(0f, 1f)
++        } else {
++            return false
++        }
++
++        val clicked = event.buttonState and MotionEvent.BUTTON_PRIMARY != 0
++        val press = clicked ||
++            (isPad && !lifted && preferences.getBoolean(PREF_TOUCH_ON_CONTACT, false))
++
++        if (press) {
++            point.x = (padX * 255).toInt()
++            point.y = (padY * 191).toInt()
++            if (!pressing) inputListener.onKeyPress(Input.TOUCHSCREEN)
++            pressing = true
++            inputListener.onTouch(point)
++        } else {
++            lift()
++        }
++        moveCursor()
++        return true
++    }
++
++    /** Places the pointer over the on-screen DS touchscreen, if this display shows it. */
++    private fun moveCursor() {
++        val component = if (screens.areScreensSwapped()) {
++            LayoutComponent.TOP_SCREEN
++        } else {
++            LayoutComponent.BOTTOM_SCREEN
++        }
++        val screen = screens.getLayoutComponentView(component)?.view
++        val hybrid = screens.getLayoutComponentView(LayoutComponent.HYBRID_SCREEN)?.view
++        val target = screen ?: hybrid
++        cursorShown = target != null && target.isShown
++        if (target != null && cursorShown) {
++            val targetPosition = IntArray(2).also { target.getLocationOnScreen(it) }
++            val ownPosition = IntArray(2).also { getLocationOnScreen(it) }
++            // The hybrid view holds the touchscreen in its lower half
++            val top = if (screen == null) target.height / 2f else 0f
++            cursorX = targetPosition[0] - ownPosition[0] + padX * target.width
++            cursorY = targetPosition[1] - ownPosition[1] + top + padY * (target.height - top)
++        }
++        invalidate()
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        if (!cursorShown) return
++        paint.style = Paint.Style.FILL
++        paint.color = Color.argb(160, 255, 255, 255)
++        canvas.drawCircle(cursorX, cursorY, radius, paint)
++        paint.style = Paint.Style.STROKE
++        paint.strokeWidth = 2f
++        paint.color = Color.BLACK
++        canvas.drawCircle(cursorX, cursorY, radius, paint)
++    }
++
++    companion object {
++        /** On: a finger on the pad touches the screen. Off: click the pad to touch. */
++        const val PREF_TOUCH_ON_CONTACT = "input_pad_touch_on_contact"
++        private const val MOUSE_WIDTH = 600f
++        private const val MOUSE_HEIGHT = 450f
++    }
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 37d8250..13311e6 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1261,4 +1261,6 @@
+     <string name="panel_scaling">Scaling</string>
+     <string name="panel_active">Active</string>
+     <string name="panel_disabled">Disabled</string>
++    <string name="pad_touch_on_contact">Tap controller touchpad to touch</string>
++    <string name="pad_touch_on_contact_summary">On: a finger on the touchpad touches the screen. Off: click the touchpad to touch.</string>
+ </resources>
+diff --git a/app/src/main/res/xml/pref_input.xml b/app/src/main/res/xml/pref_input.xml
+index 7405464..13e4b77 100644
+--- a/app/src/main/res/xml/pref_input.xml
++++ b/app/src/main/res/xml/pref_input.xml
+@@ -26,6 +26,13 @@
+         app:fragment="me.magnum.melonds.ui.settings.fragments.SoftInputBehaviourPreferencesFragment"
+         app:iconSpaceReserved="false" />
+ 
++    <SwitchPreference
++            android:key="input_pad_touch_on_contact"
++            android:title="@string/pad_touch_on_contact"
++            android:summary="@string/pad_touch_on_contact_summary"
++            app:iconSpaceReserved="false"
++            android:defaultValue="false" />
++
+     <SwitchPreference
+             android:key="input_touch_haptic_feedback_enabled"
+             android:title="@string/vibrate_on_touch"
